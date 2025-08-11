@@ -1,0 +1,46 @@
+data:
+  train_csv: "data/train.csv"
+  val_csv: null
+  test_csv: null
+  text_col: "text"
+  label_col: "label"
+  sep: ","
+  encoding: "utf-8"
+  validation_split: 0.1
+  test_split: 0.1
+  stratify: true
+  shuffle: true
+  dropna: true
+
+model:
+  pretrained_model_name: "songhieng/roberta-phishing-content-detector-6.0"
+  max_seq_length: 256
+  num_labels: null
+
+training:
+  output_dir: "outputs/roberta-phish"
+  seed: 42
+  epochs: 3
+  train_batch_size: 16
+  eval_batch_size: 32
+  learning_rate: 2.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  logging_steps: 50
+  gradient_accumulation_steps: 1
+  fp16: true
+  lr_scheduler_type: "linear"
+  early_stopping_patience: 2
+  metric_for_best_model: "f1"
+
+evaluation:
+  average: "weighted"
+
+class_weights:
+  enabled: false
+
+push_to_hub:
+  enabled: false
+  repo_id: ""
+  private: true
+  token_env_var: "HUGGINGFACE_TOKEN" 
