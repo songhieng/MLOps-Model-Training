@@ -3,6 +3,8 @@ import json
 import numpy as np
 from typing import Dict, Tuple
 from dataclasses import dataclass
+import inspect
+import math
 
 from transformers import (
     AutoConfig,
@@ -80,27 +82,110 @@ def train_and_evaluate(cfg: Dict, ds_dict, tokenizer, label2id: Dict[str, int], 
 
     data_collator = DataCollatorWithPadding(tokenizer=tokenizer)
 
-    args = TrainingArguments(
+    # Build TrainingArguments with compatibility across transformers versions
+    params = inspect.signature(TrainingArguments.__init__).parameters
+    param_names = set(params.keys())
+
+    train_size = len(ds_dict["train"]) if ds_dict.get("train") is not None else 0
+    steps_per_epoch = max(1, math.ceil(train_size / max(1, tcfg["train_batch_size"]) / max(1, tcfg["gradient_accumulation_steps"])))
+    total_train_steps = steps_per_epoch * max(1, int(tcfg["epochs"]))
+
+    ta_kwargs = dict(
         output_dir=tcfg["output_dir"],
         overwrite_output_dir=True,
-        evaluation_strategy="epoch",
-        save_strategy="epoch",
-        load_best_model_at_end=True,
-        metric_for_best_model=tcfg["metric_for_best_model"],
-        greater_is_better=True,
         num_train_epochs=tcfg["epochs"],
         per_device_train_batch_size=tcfg["train_batch_size"],
         per_device_eval_batch_size=tcfg["eval_batch_size"],
         learning_rate=tcfg["learning_rate"],
         weight_decay=tcfg["weight_decay"],
-        warmup_ratio=tcfg["warmup_ratio"],
         logging_steps=tcfg["logging_steps"],
         gradient_accumulation_steps=tcfg["gradient_accumulation_steps"],
         seed=tcfg["seed"],
-        fp16=tcfg["fp16"],
-        lr_scheduler_type=tcfg["lr_scheduler_type"],
-        report_to=[],
     )
+
+    if "fp16" in param_names:
+        ta_kwargs["fp16"] = tcfg["fp16"]
+    if "lr_scheduler_type" in param_names:
+        ta_kwargs["lr_scheduler_type"] = tcfg["lr_scheduler_type"]
+    if "report_to" in param_names:
+        ta_kwargs["report_to"] = []
+    # Warmup handling
+    if "warmup_ratio" in param_names:
+        ta_kwargs["warmup_ratio"] = tcfg["warmup_ratio"]
+    elif "warmup_steps" in param_names:
+        ta_kwargs["warmup_steps"] = int(total_train_steps * float(tcfg["warmup_ratio"]))
+
+    # Evaluation strategy compatibility
+    if "evaluation_strategy" in param_names:
+        ta_kwargs["evaluation_strategy"] = "epoch"
+        if "load_best_model_at_end" in param_names:
+            ta_kwargs["load_best_model_at_end"] = True
+        if "metric_for_best_model" in param_names:
+            ta_kwargs["metric_for_best_model"] = tcfg["metric_for_best_model"]
+        if "greater_is_better" in param_names:
+            ta_kwargs["greater_is_better"] = True
+    else:
+        if "evaluate_during_training" in param_names:
+            ta_kwargs["evaluate_during_training"] = True
+        if "eval_steps" in param_names:
+            ta_kwargs["eval_steps"] = steps_per_epoch
+
+    # Save strategy compatibility
+    if "save_strategy" in param_names:
+        ta_kwargs["save_strategy"] = "epoch"
+    elif "save_steps" in param_names:
+        ta_kwargs["save_steps"] = steps_per_epoch
+
+    args = TrainingArguments(**ta_kwargs)
+
+    # Ensure early stopping related fields for older transformers versions
+    try:
+        if getattr(args, "metric_for_best_model", None) in (None, ""):
+            setattr(args, "metric_for_best_model", tcfg["metric_for_best_model"])
+    except Exception:
+        pass
+    try:
+        if getattr(args, "greater_is_better", None) is None:
+            setattr(args, "greater_is_better", True)
+    except Exception:
+        pass
+    try:
+        # Force loading best model at end if available
+        if hasattr(args, "load_best_model_at_end"):
+            setattr(args, "load_best_model_at_end", True)
+    except Exception:
+        pass
+
+    # Ensure evaluation/save strategy are compatible for EarlyStopping
+    try:
+        # evaluation
+        if hasattr(args, "evaluation_strategy"):
+            try:
+                from transformers.trainer_utils import IntervalStrategy
+                setattr(args, "evaluation_strategy", getattr(IntervalStrategy, "EPOCH", "epoch"))
+            except Exception:
+                setattr(args, "evaluation_strategy", "epoch")
+        elif hasattr(args, "eval_strategy"):
+            try:
+                from transformers.trainer_utils import IntervalStrategy
+                setattr(args, "eval_strategy", getattr(IntervalStrategy, "EPOCH", "epoch"))
+            except Exception:
+                setattr(args, "eval_strategy", "epoch")
+    except Exception:
+        pass
+
+    try:
+        # saving
+        if hasattr(args, "save_strategy"):
+            try:
+                from transformers.trainer_utils import IntervalStrategy
+                setattr(args, "save_strategy", getattr(IntervalStrategy, "EPOCH", "epoch"))
+            except Exception:
+                setattr(args, "save_strategy", "epoch")
+        elif hasattr(args, "save_steps") and steps_per_epoch:
+            setattr(args, "save_steps", steps_per_epoch)
+    except Exception:
+        pass
 
     callbacks = []
     if tcfg["early_stopping_patience"] is not None and tcfg["early_stopping_patience"] >= 0:

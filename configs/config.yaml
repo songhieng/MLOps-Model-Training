@@ -13,7 +13,7 @@ data:
   dropna: true
 
 model:
-  pretrained_model_name: "songhieng/roberta-phishing-content-detector-6.0"
+  pretrained_model_name: "roberta-base"
   max_seq_length: 256
   num_labels: null
 
